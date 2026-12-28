@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
-<title>아이패드 모션 부저</title>
+<title>아이패드 손들기 부저</title>
 <style>
   * { box-sizing: border-box; margin: 0; padding: 0; user-select: none; -webkit-user-select: none; }
   body { background: #111; color: #fff; font-family: -apple-system, BlinkMacSystemFont, sans-serif; overflow: hidden; height: 100vh; display: flex; flex-direction: column; }
@@ -20,33 +20,56 @@
   #startBtn { background: #28a745; color: white; }
   #resetBtn { background: #007bff; color: white; }
   select { background: #333; color: white; border: 1px solid #555; }
-  input[type="range"] { width: 100px; }
+  label { font-size: 14px; display: flex; align-items: center; gap: 6px; }
+  input[type="range"] { width: 90px; }
 
   /* 메인 카메라 및 구역 영역 */
   #stage { position: relative; flex: 1; width: 100%; overflow: hidden; display: flex; }
   video {
     position: absolute; top: 0; left: 0; width: 100%; height: 100%;
-    object-fit: cover; transform: scaleX(-1); /*거울 모드*/
+    object-fit: cover; /* 후면 카메라 기본 방향 */
   }
   #zones {
     position: absolute; top: 0; left: 0; width: 100%; height: 100%;
     display: flex; flex-direction: row; z-index: 5;
   }
   .zone {
-    flex: 1; border-right: 2px dashed rgba(255, 255, 255, 0.5);
+    position: relative;
+    flex: 1; border-right: 2px dashed rgba(255, 255, 255, 0.4);
     display: flex; flex-direction: column; justify-content: space-between; align-items: center;
-    padding: 20px 10px; transition: background-color 0.2s;
+    padding: 15px 10px 25px; transition: background-color 0.2s;
   }
   .zone:last-child { border-right: none; }
+
+  /* 손 인식 구역 (상단 가이드 박스) */
+  .hand-zone {
+    position: absolute; top: 0; left: 0; width: 100%;
+    height: 35%; /* JS에서 슬라이더 값에 맞춰 동적 변경 */
+    background: rgba(0, 200, 255, 0.15);
+    border-bottom: 3px solid #00c8ff;
+    display: flex; justify-content: center; align-items: flex-end;
+    padding-bottom: 8px; pointer-events: none;
+  }
+  .hand-guide-text {
+    font-size: 13px; color: #80e5ff; font-weight: bold;
+    background: rgba(0, 0, 0, 0.5); padding: 3px 10px; border-radius: 12px;
+  }
+
   .zone-label {
-    background: rgba(0, 0, 0, 0.6); padding: 8px 16px; border-radius: 20px;
+    position: relative; z-index: 2;
+    background: rgba(0, 0, 0, 0.65); padding: 8px 16px; border-radius: 20px;
     font-size: 20px; font-weight: bold;
   }
   .zone.winner {
     background: rgba(255, 59, 48, 0.65);
     border: 4px solid #ff3b30;
   }
+  .zone.winner .hand-zone {
+    background: rgba(255, 59, 48, 0.4);
+    border-bottom-color: #fff;
+  }
   .winner-badge {
+    position: relative; z-index: 2;
     display: none; background: #ff3b30; color: white; font-size: 28px; font-weight: 900;
     padding: 15px 25px; border-radius: 15px; box-shadow: 0 4px 15px rgba(0,0,0,0.5);
     animation: pop 0.3s ease-out;
@@ -75,7 +98,8 @@
         <option value="6">6명</option>
       </select>
     </label>
-    <label>민감도: <input type="range" id="sensitivity" min="10" max="80" value="35"></label>
+    <label>손 높이: <input type="range" id="zoneHeight" min="20" max="55" value="35"></label>
+    <label>민감도: <input type="range" id="sensitivity" min="10" max="80" value="40"></label>
   </div>
 </div>
 
@@ -95,6 +119,7 @@
   const startBtn = document.getElementById('startBtn');
   const resetBtn = document.getElementById('resetBtn');
   const playerCountSelect = document.getElementById('playerCount');
+  const zoneHeightInput = document.getElementById('zoneHeight');
   const sensitivityInput = document.getElementById('sensitivity');
 
   let numPlayers = 4;
@@ -123,15 +148,20 @@
     osc.stop(audioCtx.currentTime + 0.35);
   }
 
-  // 참가자 구역 UI 생성
+  // 참가자 구역 및 상단 손 인식 존 생성
   function setupZones() {
     numPlayers = parseInt(playerCountSelect.value);
+    const heightPercent = zoneHeightInput.value;
     zonesContainer.innerHTML = '';
+
     for (let i = 0; i < numPlayers; i++) {
       const zone = document.createElement('div');
       zone.className = 'zone';
       zone.id = `zone-${i}`;
       zone.innerHTML = `
+        <div class="hand-zone" style="height: ${heightPercent}%;">
+          <span class="hand-guide-text">✋ 손 인식 구역</span>
+        </div>
         <div class="zone-label">참가자 ${i + 1}</div>
         <div class="winner-badge">정답!</div>
         <div></div>
@@ -139,6 +169,15 @@
       zonesContainer.appendChild(zone);
     }
     resetBuzzer();
+  }
+
+  // 손 인식 구역 높이 조절
+  function updateHandZoneHeight() {
+    const heightPercent = zoneHeightInput.value;
+    document.querySelectorAll('.hand-zone').forEach(hz => {
+      hz.style.height = `${heightPercent}%`;
+    });
+    prevFrame = null; // 영역 크기 변경 시 이전 프레임 초기화
   }
 
   // 부저 상태 초기화
@@ -151,7 +190,6 @@
   // 카메라 시작
   async function startCamera() {
     try {
-      // iOS 오디오 잠금 해제
       if (!audioCtx) audioCtx = new (window.AudioContext || window.webkitAudioContext)();
       
       const stream = await navigator.mediaDevices.getUserMedia({
@@ -160,7 +198,6 @@
       });
       video.srcObject = stream;
       video.onloadedmetadata = () => {
-        // 연산 속도를 위해 분석용 캔버스는 작게 설정
         canvas.width = 160;
         canvas.height = 90;
         isRunning = true;
@@ -172,26 +209,23 @@
     }
   }
 
-  // 실시간 움직임 감지 루프
+  // 실시간 움직임 감지 루프 (상단 손 인식 구역만 분석)
   function processFrame() {
     if (!isRunning) return;
 
     if (!isLocked && video.readyState === video.HAVE_ENOUGH_DATA) {
-      // 거울 모드에 맞춰 캔버스 좌우 반전 후 그리기
-      ctx.save();
-      ctx.scale(-1, 1);
-      ctx.drawImage(video, -canvas.width, 0, canvas.width, canvas.height);
-      ctx.restore();
-
+      ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
       const currentFrame = ctx.getImageData(0, 0, canvas.width, canvas.height).data;
 
       if (prevFrame) {
         const zoneWidth = Math.floor(canvas.width / numPlayers);
+        // 상단 손 인식 구역의 높이(픽셀) 계산
+        const detectHeight = Math.floor(canvas.height * (parseInt(zoneHeightInput.value) / 100));
         const motionScores = new Array(numPlayers).fill(0);
-        // 슬라이더 값이 클수록 민감하게(임계값을 낮게) 설정
         const pixelThreshold = 90 - parseInt(sensitivityInput.value);
 
-        for (let y = 0; y < canvas.height; y++) {
+        // y좌표를 detectHeight(상단 영역)까지만 스캔하여 몸통/얼굴 움직임 무시
+        for (let y = 0; y < detectHeight; y++) {
           for (let x = 0; x < canvas.width; x++) {
             const idx = (y * canvas.width + x) * 4;
             const diff = Math.abs(currentFrame[idx] - prevFrame[idx]) +
@@ -205,9 +239,9 @@
           }
         }
 
-        // 구역 전체 픽셀의 일정 비율 이상 움직였는지 확인
-        const zoneTotalPixels = zoneWidth * canvas.height;
-        const triggerThreshold = zoneTotalPixels * 0.08; 
+        // 손 인식 구역 면적 대비 12% 이상 움직임(손 들어올림)이 감지되면 정답 처리
+        const handZonePixels = zoneWidth * detectHeight;
+        const triggerThreshold = handZonePixels * 0.12; 
 
         let maxScore = 0;
         let winnerIdx = -1;
@@ -235,6 +269,7 @@
   startBtn.addEventListener('click', startCamera);
   resetBtn.addEventListener('click', resetBuzzer);
   playerCountSelect.addEventListener('change', setupZones);
+  zoneHeightInput.addEventListener('input', updateHandZoneHeight);
 
   setupZones();
 </script>
